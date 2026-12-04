@@ -3740,6 +3740,13 @@ document.getElementById('family-modal').addEventListener('click',e=>{if(e.target
 // ── MOVE MONEY BETWEEN CATEGORIES ─────────────────────────────────
 const MOVE_RTA='__rta__';
 const round2=n=>Math.round(n*100)/100;
+// A category can give back what it has available OR what was assigned to it this month
+// (whichever is larger) — so overspent categories can still return assigned money.
+function moveLimit(catId,month){
+  const c=categories.find(x=>x.id===catId);
+  const assigned=c?((c.assigned||{})[month]||0):0;
+  return round2(Math.max(calcCatAvailable(catId,month),assigned,0));
+}
 
 // Decide sensible defaults based on which Available pill was clicked
 function pickMoveDefaults(catId,month){
@@ -3751,12 +3758,20 @@ function pickMoveDefaults(catId,month){
     const over=avs.filter(x=>x.a<-0.005&&x.c.id!==catId).sort((p,q)=>p.a-q.a)[0];
     return{from:catId,to:over?over.c.id:MOVE_RTA,amount:round2(over?Math.min(clicked.a,-over.a):clicked.a)};
   }
+  const atb=calcStats().atb;
+  const lim=moveLimit(catId,month);
+  // Ready to Assign is negative and this category has assigned money: default to returning it
+  if(atb<-0.005&&lim>0.005){
+    return{from:catId,to:MOVE_RTA,amount:round2(Math.min(-atb,lim))};
+  }
   if(clicked.a<-0.005){
     // Overbudget: cover it from the category with the most money left
     const src=avs.filter(x=>x.a>0.005&&x.c.id!==catId).sort((p,q)=>q.a-p.a)[0];
-    if(!src)return{error:'No other category has money available to move.'};
-    return{from:src.c.id,to:catId,amount:round2(Math.min(src.a,-clicked.a))};
+    if(src)return{from:src.c.id,to:catId,amount:round2(Math.min(src.a,-clicked.a))};
+    if(lim>0.005)return{from:catId,to:MOVE_RTA,amount:lim};
+    return{error:'No other category has money available to move.'};
   }
+  if(lim>0.005)return{from:catId,to:MOVE_RTA,amount:lim};
   return{error:'This category has nothing available to move.'};
 }
 
@@ -3795,9 +3810,10 @@ function moveBuildFrom(selected){
   sel.innerHTML='';
   categories.forEach(c=>{
     const a=calcCatAvailable(c.id,currentMonth);
-    if(a<=0.005&&c.id!==selected)return;
+    const lim=moveLimit(c.id,currentMonth);
+    if(lim<=0.005&&c.id!==selected)return;
     const o=document.createElement('option');
-    o.value=c.id;o.textContent=`${c.name} — ${fmt(a)} available`;
+    o.value=c.id;o.textContent=a<-0.005?`${c.name} — ${fmt(a)} overbudget · ${fmt(lim)} assigned`:`${c.name} — ${fmt(a)} available`;
     sel.appendChild(o);
   });
   sel.value=selected;
@@ -3832,15 +3848,23 @@ function moveRefresh(amountOnly){
   const fa=calcCatAvailable(from,currentMonth);
   let txt=`${fc?fc.name:'Source'} will go from ${fmt(fa)} to ${fmt(fa-amt)}`;
   if(to===MOVE_RTA){
-    txt+=` · Ready to Assign goes up by ${fmt(amt)}.`;
+    {const ra=calcStats().atb;txt+=` · Ready to Assign goes from ${fmt(ra)} to ${fmt(round2(ra+amt))}.`;}
   }else{
     const tc=categories.find(c=>c.id===to);
     const ta=calcCatAvailable(to,currentMonth);
     txt+=` · ${tc?tc.name:'Target'} will go from ${fmt(ta)} to ${fmt(ta+amt)}.`;
   }
+  const lim=moveLimit(from,currentMonth);
   const hint=document.getElementById('move-hint');
+  hint.style.color='var(--text-secondary)';
+  if(amt>lim+0.005){
+    txt+=` ⚠ Only ${fmt(lim)} can be moved out of this category.`;
+    hint.style.color='var(--coral)';
+  }else if(amt>0&&fa-amt<-0.005){
+    txt+=` ⚠ ${fc?fc.name:'This category'} will be overspent by ${fmt(-(fa-amt))} — you'll need to cover it later.`;
+    hint.style.color='#b7791f';
+  }
   hint.textContent=txt;
-  hint.style.color=amt>fa+0.005?'var(--coral)':'var(--text-secondary)';
 }
 
 function confirmMove(){
@@ -3848,7 +3872,7 @@ function confirmMove(){
   const to=document.getElementById('move-to').value;
   const amount=round2(parseFloat(document.getElementById('move-amount').value)||0);
   if(!(amount>0)){toast('Enter an amount greater than 0','error');return;}
-  if(amount>calcCatAvailable(from,currentMonth)+0.005){toast('That is more than the category has available','error');return;}
+  if(amount>moveLimit(from,currentMonth)+0.005){toast(`You can move at most ${fmt(moveLimit(from,currentMonth))} from this category`,'error');return;}
   if(from===to){toast('Choose a different destination','error');return;}
   if(!applyMove(from,to,amount,currentMonth)){toast('Could not move money','error');return;}
   const fn=categories.find(c=>c.id===from)?.name||'category';
